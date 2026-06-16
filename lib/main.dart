@@ -25,6 +25,7 @@ import 'views/exercise_view/exercise_list_view.dart';
 import 'views/workout_view/workout_program_page.dart';
 import 'views/heart_rate_view/health_monitor_page.dart';
 import 'views/analytic_view/analytics_view.dart';
+import 'admin_panel_screen.dart';
 
 // MUST be top-level in main.dart with @pragma so tree-shaker keeps it.
 // References StepTaskHandler (public class in step_tracking_service.dart).
@@ -199,6 +200,7 @@ class _MainShellState extends State<MainShell> {
     WorkoutProgramPage(),
     ExerciseListView(),
     HealthMonitorPage(),
+    AdminLoginScreen(),
   ];
 
   @override
@@ -220,6 +222,7 @@ class _MainShellState extends State<MainShell> {
           BottomNavigationBarItem(icon: Icon(Icons.fitness_center), label: 'Workout'),
           BottomNavigationBarItem(icon: Icon(Icons.directions_run), label: 'Exercise'),
           BottomNavigationBarItem(icon: Icon(Icons.monitor_heart), label: 'Health'),
+          BottomNavigationBarItem(icon: Icon(Icons.developer_board), label: 'dev'),
         ],
       ),
     );

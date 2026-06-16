@@ -1,19 +1,47 @@
 import '../models/exercise_model/exercise_model.dart';
+import '../services/database/heart_rate_database_service.dart';
 
 class CalorieCalculator {
   // MET (Metabolic Equivalent of Task) values for different exercises
   // These are approximate values based on moderate intensity
   static const Map<ExerciseType, double> _metValues = {
-    ExerciseType.walking: 3.5,   // Moderate pace (3-4 mph)
-    ExerciseType.jogging: 7.0,   // Moderate pace (5-6 mph)
-    ExerciseType.running: 9.8,   // Fast pace (7+ mph)
+    ExerciseType.walking: 3.5,  // Moderate pace (3-4 mph)
+    ExerciseType.jogging: 7.0,  // Moderate pace (5-6 mph)
+    ExerciseType.running: 9.8,  // Fast pace (7+ mph)
   };
 
-  // Average weight in kg for calculation (can be customized per user)
+  /// Fallback weight used when no weight has been logged by the user yet.
   static const double _defaultWeightKg = 70.0;
 
-  /// Estimate calories burned based on exercise type, duration, and distance
+  // ── Dynamic user weight ────────────────────────────────────────────────────
+
+  /// Fetches the most recent weight entry logged in [WeightLogPage].
+  /// Returns [_defaultWeightKg] (70 kg) if no record exists yet.
+  ///
+  /// Call this once when a live workout or manual entry starts, then cache
+  /// the result and pass it into [estimateCalories] / [estimateCaloriesFromSteps].
+  static Future<double> getUserWeightKg() async {
+    try {
+      final dbService = DatabaseService();
+      final records = await dbService.getWeightRecords();
+      if (records.isNotEmpty) {
+        // getWeightRecords() returns newest-first, so index 0 is latest.
+        return records.first.weightKg;
+      }
+    } catch (_) {
+      // DB not ready or empty — fall through to default.
+    }
+    return _defaultWeightKg;
+  }
+
+  // ── Calorie estimation ─────────────────────────────────────────────────────
+
+  /// Estimate calories burned based on exercise type, duration, and distance.
+  ///
   /// Formula: Calories = MET × weight(kg) × time(hours)
+  ///
+  /// [weightKg] should be the value returned by [getUserWeightKg()].
+  /// If omitted it falls back to the 70 kg default.
   int estimateCalories({
     required ExerciseType type,
     required int durationMinutes,
@@ -36,16 +64,20 @@ class CalorieCalculator {
     return calories.round();
   }
 
-  /// Estimate calories from steps
-  /// Approximate: 0.04-0.05 calories per step for average person
+  /// Estimate calories from step count.
+  ///
+  /// Uses ~0.04 kcal/step normalised to 70 kg, scaled by actual user weight.
+  /// [weightKg] should be the value returned by [getUserWeightKg()].
   int estimateCaloriesFromSteps(int steps, {double? weightKg}) {
     final weight = weightKg ?? _defaultWeightKg;
-    // Calories per step varies with weight
-    final caloriesPerStep = 0.04 * (weight / 70.0); // Normalized to 70kg
+    // Calories per step scales linearly with body weight
+    final caloriesPerStep = 0.04 * (weight / 70.0);
     return (steps * caloriesPerStep).round();
   }
 
-  /// Adjust calories based on pace/intensity
+  // ── Internal helpers ───────────────────────────────────────────────────────
+
+  /// Adjust calories based on pace / intensity.
   double _adjustForPace(
       double baseCalories,
       ExerciseType type,
@@ -55,7 +87,6 @@ class CalorieCalculator {
 
     switch (type) {
       case ExerciseType.walking:
-      // Walking pace adjustment
         if (paceKmPerHour < 4.0) {
           multiplier = 0.85; // Slow walk
         } else if (paceKmPerHour > 6.0) {
@@ -64,7 +95,6 @@ class CalorieCalculator {
         break;
 
       case ExerciseType.jogging:
-      // Jogging pace adjustment
         if (paceKmPerHour < 7.0) {
           multiplier = 0.9; // Light jog
         } else if (paceKmPerHour > 10.0) {
@@ -73,7 +103,6 @@ class CalorieCalculator {
         break;
 
       case ExerciseType.running:
-      // Running pace adjustment
         if (paceKmPerHour < 9.0) {
           multiplier = 0.85; // Moderate run
         } else if (paceKmPerHour > 12.0) {
@@ -85,14 +114,16 @@ class CalorieCalculator {
     return baseCalories * multiplier;
   }
 
-  /// Get estimated pace in km/h
+  // ── Utility helpers (unchanged) ────────────────────────────────────────────
+
+  /// Get estimated pace in km/h.
   double calculatePace(double distanceKm, int durationMinutes) {
     if (durationMinutes == 0) return 0.0;
     final hours = durationMinutes / 60.0;
     return distanceKm / hours;
   }
 
-  /// Get pace description
+  /// Get a human-readable pace description.
   String getPaceDescription(ExerciseType type, double paceKmPerHour) {
     switch (type) {
       case ExerciseType.walking:
@@ -115,14 +146,20 @@ class CalorieCalculator {
     }
   }
 
-  /// Estimate distance from steps
-  /// Average step length: ~0.7-0.8 meters
-  double estimateDistanceFromSteps(int steps, {double stepLengthMeters = 0.75}) {
-    return (steps * stepLengthMeters) / 1000.0; // Convert to km
+  /// Estimate distance from steps.
+  /// Average step length: ~0.75 metres.
+  double estimateDistanceFromSteps(
+      int steps, {
+        double stepLengthMeters = 0.75,
+      }) {
+    return (steps * stepLengthMeters) / 1000.0; // km
   }
 
-  /// Estimate steps from distance
-  int estimateStepsFromDistance(double distanceKm, {double stepLengthMeters = 0.75}) {
+  /// Estimate steps from distance.
+  int estimateStepsFromDistance(
+      double distanceKm, {
+        double stepLengthMeters = 0.75,
+      }) {
     return ((distanceKm * 1000.0) / stepLengthMeters).round();
   }
 }

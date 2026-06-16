@@ -177,13 +177,13 @@ class DatabaseService {
     }
   }
 
-  // Password hashing
+  // ── Password hashing ──────────────────────────────────────────────────────
   String _hashPassword(String password) {
     final bytes = utf8.encode(password);
     return sha256.convert(bytes).toString();
   }
 
-  //reset password
+  // ── Reset password ────────────────────────────────────────────────────────
   Future<bool> resetPassword({
     required String username,
     required String newPassword,
@@ -195,12 +195,13 @@ class DatabaseService {
       where: 'username = ?',
       whereArgs: [username.trim()],
     );
-    return count > 0; // username not found
+    return count > 0;
   }
 
-  // authentication
+  // ── Auth ──────────────────────────────────────────────────────────────────
 
-  // Register a new user. Returns the created [UserModel] or null if the username is already taken.
+  /// Register a new user. Returns the created [UserModel] or null if the
+  /// username is already taken.
   Future<UserModel?> registerUser({
     required String username,
     required String password,
@@ -218,13 +219,12 @@ class DatabaseService {
       _currentUser = user;
       return user;
     } catch (e) {
-      // UNIQUE constraint violation → username taken
       log('registerUser error: $e');
       return null;
     }
   }
 
-  // Login with username + password. Returns [UserModel] on success or null if credentials are wrong.
+  /// Login with username + password. Returns [UserModel] on success or null.
   Future<UserModel?> loginUser({
     required String username,
     required String password,
@@ -243,11 +243,10 @@ class DatabaseService {
     return user;
   }
 
-  // Clear the current session.
+  /// Clear the current session.
   void logoutUser() {
     log('Logged out user: ${_currentUser?.username}');
     _currentUser = null;
-    // Clear persisted session so auto-login does not trigger next launch
     clearSession();
   }
 
@@ -258,7 +257,82 @@ class DatabaseService {
     return UserModel.fromJson(rows.first);
   }
 
-  // WATER INTAKE
+  // ── Admin CRUD ────────────────────────────────────────────────────────────
+
+  /// Returns all registered users (everyone in the User table).
+  /// The admin is a hardcoded account and has no DB row, so all rows here
+  /// are real end-users.
+  Future<List<UserModel>> adminGetAllUsers() async {
+    final db = await database;
+    final rows = await db.query('User', orderBy: 'createdOn DESC');
+    return rows.map((r) => UserModel.fromJson(r)).toList();
+  }
+
+  /// Create a new user on behalf of admin.
+  /// Returns the created [UserModel] or null if username is already taken.
+  Future<UserModel?> adminCreateUser({
+    required String username,
+    required String password,
+    String email = '',
+  }) async {
+    final db = await database;
+    try {
+      final id = await db.insert('User', {
+        'username': username.trim(),
+        'passwordHash': _hashPassword(password),
+        'email': email.trim(),
+      });
+      log('[Admin] Created user id: $id');
+      return await _fetchUserById(id);
+    } catch (e) {
+      log('[Admin] adminCreateUser error: $e');
+      return null; // username already taken
+    }
+  }
+
+  /// Update a user's username, email, and optionally password.
+  /// Pass [newPassword] as null to keep the existing password unchanged.
+  /// Returns true if the row was updated successfully.
+  Future<bool> adminUpdateUser({
+    required int id,
+    required String username,
+    required String email,
+    String? newPassword,
+  }) async {
+    final db = await database;
+    final data = <String, dynamic>{
+      'username': username.trim(),
+      'email': email.trim(),
+    };
+    if (newPassword != null && newPassword.isNotEmpty) {
+      data['passwordHash'] = _hashPassword(newPassword);
+    }
+    try {
+      final count = await db.update(
+        'User',
+        data,
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      log('[Admin] Updated user id: $id, rows affected: $count');
+      return count > 0;
+    } catch (e) {
+      log('[Admin] adminUpdateUser error: $e');
+      return false; // username conflict
+    }
+  }
+
+  /// Delete a user and all their associated data (cascade via FK).
+  /// Returns true if the user was deleted.
+  Future<bool> adminDeleteUser(int id) async {
+    final db = await database;
+    final count = await db.delete('User', where: 'id = ?', whereArgs: [id]);
+    log('[Admin] Deleted user id: $id, rows affected: $count');
+    return count > 0;
+  }
+
+  // ── Water Intake ──────────────────────────────────────────────────────────
+
   Future<List<WaterIntakeModel>> getWaterRecords() async {
     final db = await database;
     final data = await db.query(
@@ -313,7 +387,8 @@ class DatabaseService {
     log('Deleted $count water record(s)');
   }
 
-  // HEART RATE
+  // ── Heart Rate ────────────────────────────────────────────────────────────
+
   Future<List<HeartRateModel>> getHeartRateRecords() async {
     final db = await database;
     final data = await db.query(
@@ -367,7 +442,8 @@ class DatabaseService {
     log('Deleted $count heart rate record(s)');
   }
 
-  // WEIGHT
+  // ── Weight ────────────────────────────────────────────────────────────────
+
   Future<List<WeightModel>> getWeightRecords() async {
     final db = await database;
     final data = await db.query(
