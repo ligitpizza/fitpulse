@@ -23,7 +23,7 @@ class _AddExerciseViewState extends State<AddExerciseView> {
   late TextEditingController _stepsController;
   late TextEditingController _notesController;
 
-  // Goal controllers (FIXED - Initialize these!)
+  // Goal controllers
   late TextEditingController _stepGoalController;
   late TextEditingController _distanceGoalController;
   late TextEditingController _timeGoalController;
@@ -59,8 +59,6 @@ class _AddExerciseViewState extends State<AddExerciseView> {
         text: exercise.steps?.toString() ?? '',
       );
       _notesController = TextEditingController(text: exercise.notes ?? '');
-
-      // Initialize goal controllers (FIXED!)
       _stepGoalController = TextEditingController(
         text: exercise.stepGoal?.toString() ?? '',
       );
@@ -76,8 +74,6 @@ class _AddExerciseViewState extends State<AddExerciseView> {
       _caloriesController = TextEditingController();
       _stepsController = TextEditingController();
       _notesController = TextEditingController();
-
-      // Initialize goal controllers (FIXED!)
       _stepGoalController = TextEditingController();
       _distanceGoalController = TextEditingController();
       _timeGoalController = TextEditingController();
@@ -91,12 +87,9 @@ class _AddExerciseViewState extends State<AddExerciseView> {
     _caloriesController.dispose();
     _stepsController.dispose();
     _notesController.dispose();
-
-    // Dispose goal controllers (FIXED!)
     _stepGoalController.dispose();
     _distanceGoalController.dispose();
     _timeGoalController.dispose();
-
     super.dispose();
   }
 
@@ -127,7 +120,6 @@ class _AddExerciseViewState extends State<AddExerciseView> {
         ? null
         : int.tryParse(_stepsController.text);
 
-    // Parse goals (FIXED!)
     final stepGoal = _stepGoalController.text.isEmpty
         ? null
         : int.tryParse(_stepGoalController.text);
@@ -255,8 +247,8 @@ class _AddExerciseViewState extends State<AddExerciseView> {
                   controller: _distanceController,
                   suffix: 'km',
                   isDecimal: true,
-                  maxValue: 100.0,   // max 100 km
-                  minValue: 0.1,     // min 0.1 km
+                  maxValue: 100.0,
+                  minValue: 0.1,
                 );
               },
               textColor: textColor,
@@ -274,8 +266,8 @@ class _AddExerciseViewState extends State<AddExerciseView> {
                   title: 'Calories Burned',
                   controller: _caloriesController,
                   suffix: 'cal',
-                  maxValue: 1000,    // max 1000 cal
-                  minValue: 1,       // min 1 cal
+                  maxValue: 1000,
+                  minValue: 1,
                 );
               },
               textColor: textColor,
@@ -293,8 +285,8 @@ class _AddExerciseViewState extends State<AddExerciseView> {
                   title: 'Steps',
                   controller: _stepsController,
                   suffix: 'steps',
-                  maxValue: 10000,  // max 10,000 steps
-                  minValue: 1,       // min 1 step
+                  maxValue: 10000,
+                  minValue: 1,
                 );
               },
               textColor: textColor,
@@ -481,12 +473,15 @@ class _AddExerciseViewState extends State<AddExerciseView> {
     );
   }
 
+  // ── FIXED: Prevents selecting future dates or future times on today ─────────
   void _showDateTimePicker() async {
+    final now = DateTime.now();
+
     final DateTime? pickedDate = await showDatePicker(
       context: context,
-      initialDate: _selectedDate,
+      initialDate: _selectedDate.isAfter(now) ? now : _selectedDate,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
+      lastDate: now, // <-- blocks future dates entirely
     );
 
     if (pickedDate != null && mounted) {
@@ -495,7 +490,28 @@ class _AddExerciseViewState extends State<AddExerciseView> {
         initialTime: _selectedTime,
       );
 
-      if (pickedTime != null) {
+      if (pickedTime != null && mounted) {
+        // Build the candidate DateTime from picked date + time
+        final candidate = DateTime(
+          pickedDate.year,
+          pickedDate.month,
+          pickedDate.day,
+          pickedTime.hour,
+          pickedTime.minute,
+        );
+
+        // If the combined datetime is in the future, reject the time
+        if (candidate.isAfter(now)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Cannot select a future time. Please pick a past or current time.'),
+              backgroundColor: Colors.red,
+              duration: Duration(seconds: 3),
+            ),
+          );
+          return; // keep previous valid values
+        }
+
         setState(() {
           _selectedDate = pickedDate;
           _selectedTime = pickedTime;
@@ -503,6 +519,7 @@ class _AddExerciseViewState extends State<AddExerciseView> {
       }
     }
   }
+  // ─────────────────────────────────────────────────────────────────────────
 
   void _showDurationPicker() {
     final isDark = context.read<AnalyticsAppState>().darkMode;
@@ -610,7 +627,7 @@ class _AddExerciseViewState extends State<AddExerciseView> {
                 autofocus: true,
                 onChanged: (value) {
                   setDialogState(() {
-                    errorText = null; // clear error on change
+                    errorText = null;
                   });
                 },
               ),
@@ -623,14 +640,12 @@ class _AddExerciseViewState extends State<AddExerciseView> {
                   onPressed: () {
                     final input = tempController.text.trim();
 
-                    // Empty is allowed (clears the field)
                     if (input.isEmpty) {
                       setState(() => controller.text = '');
                       Navigator.pop(context);
                       return;
                     }
 
-                    // Must be a valid number
                     final parsed = isDecimal
                         ? double.tryParse(input)
                         : int.tryParse(input)?.toDouble();
@@ -642,7 +657,6 @@ class _AddExerciseViewState extends State<AddExerciseView> {
                       return;
                     }
 
-                    // Must not be negative or zero
                     if (parsed <= 0) {
                       setDialogState(() {
                         errorText = 'Value must be greater than 0';
@@ -650,7 +664,6 @@ class _AddExerciseViewState extends State<AddExerciseView> {
                       return;
                     }
 
-                    // Max value check
                     if (maxValue != null && parsed > maxValue) {
                       setDialogState(() {
                         errorText = 'Maximum allowed is $maxValue $suffix';
@@ -658,7 +671,6 @@ class _AddExerciseViewState extends State<AddExerciseView> {
                       return;
                     }
 
-                    // Min value check
                     if (minValue != null && parsed < minValue) {
                       setDialogState(() {
                         errorText = 'Minimum allowed is $minValue $suffix';

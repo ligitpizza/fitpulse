@@ -12,7 +12,8 @@ import '../../controllers/location_controller.dart';
 import '../../models/exercise_model/exercise_model.dart';
 import '../../models/analytic_model/analytics_app_state.dart';
 import '../../services/exercise_notification_service.dart';
-import '../analytic_view/analytics_personal_settings_view.dart'; // ← NEW IMPORT
+import '../../services/exercise_calorie_calculator.dart';
+import '../analytic_view/analytics_personal_settings_view.dart';
 
 
 class LiveExerciseView extends StatefulWidget {
@@ -37,8 +38,6 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
 
   // Workout state
   bool _isTracking = false;
-
-  // ← NEW: tracks whether GPS is disabled in settings
   bool _gpsDisabled = false;
 
   // Wall-clock based timing
@@ -47,25 +46,32 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
   DateTime? _pausedAt;
   int _elapsedSeconds = 0;
 
-  // Step baseline — captured right before startTracking() so that
-  // sessionSteps always reads 0 at the start of this live session.
   int _initialSteps = 0;
 
   // Goals from settings
   int? _loadedStepGoal;
   double? _loadedDistanceGoal;
   int? _loadedTimeGoal;
+  int? _loadedCalorieGoal;
+
+  // Dynamic user weight - fetched from weight log, fallback 70 kg
+  double _userWeightKg = 70.0;
+
+  // Calorie calculator (uses _userWeightKg for all estimates)
+  final _calorieCalculator = CalorieCalculator();
 
   // Goal achievement tracking
   bool _stepGoalNotified = false;
   bool _distanceGoalNotified = false;
   bool _timeGoalNotified = false;
+  bool _calorieGoalNotified = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _loadGoals();
+    _loadUserWeight();
     _initializeTracking();
   }
 
@@ -101,10 +107,19 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
       _loadedStepGoal = widget.stepGoal ?? prefs.getInt('step_goal') ?? 5000;
       _loadedDistanceGoal = prefs.getDouble('distance_goal') ?? 5.0;
       _loadedTimeGoal = prefs.getInt('time_goal') ?? 30;
+      _loadedCalorieGoal = prefs.getInt('calorie_goal') ?? 500;
     });
   }
 
-  // ── UPDATED: checks GPS setting first and shows prompt if disabled ────────
+  /// Fetch the latest weight entry logged in WeightLogPage.
+  /// Falls back to 70 kg if the user hasn't logged any weight yet.
+  Future<void> _loadUserWeight() async {
+    final weightKg = await CalorieCalculator.getUserWeightKg();
+    if (mounted) {
+      setState(() => _userWeightKg = weightKg);
+    }
+  }
+
   Future<void> _initializeTracking() async {
     final pedometerController =
     Provider.of<PedometerController>(context, listen: false);
@@ -126,16 +141,13 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
       );
     }
 
-    // ── GPS disabled check ──────────────────────────────────────────────────
     if (!appState.gpsTracking) {
       setState(() => _gpsDisabled = true);
-      // Show the dialog after the first frame so the widget tree is ready
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _showGpsDisabledDialog();
       });
-      return; // skip all location initialisation
+      return;
     }
-    // ───────────────────────────────────────────────────────────────────────
 
     final locationInit = await locationController.initialize();
 
@@ -151,19 +163,17 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
     await locationController.getCurrentLocation();
   }
 
-  // ── NEW: dialog shown when GPS is off in settings ─────────────────────────
   void _showGpsDisabledDialog() {
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Icon(Icons.gps_off, color: Colors.orange),
             const SizedBox(width: 10),
-            const Flexible(           // ← add this
+            const Flexible(
               child: Text('GPS Tracking Disabled'),
             ),
           ],
@@ -174,12 +184,10 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
               'Would you like to go to Settings to enable it?',
         ),
         actions: [
-          // Stay on this screen — steps-only workout
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Continue Without GPS'),
           ),
-          // Deep-link straight to Personal Settings
           ElevatedButton.icon(
             icon: const Icon(Icons.settings, size: 18),
             label: const Text('Go to Settings'),
@@ -188,8 +196,8 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
               foregroundColor: Colors.white,
             ),
             onPressed: () {
-              Navigator.pop(ctx);   // close dialog
-              Navigator.pop(context); // leave live-exercise screen
+              Navigator.pop(ctx);
+              Navigator.pop(context);
               Navigator.push(
                 context,
                 MaterialPageRoute(
@@ -202,7 +210,6 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
       ),
     );
   }
-  // ─────────────────────────────────────────────────────────────────────────
 
   void _startWorkout() async {
     final pedometerController =
@@ -224,6 +231,7 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
       _stepGoalNotified = false;
       _distanceGoalNotified = false;
       _timeGoalNotified = false;
+      _calorieGoalNotified = false; // ← NEW
     });
 
     await WakelockPlus.enable();
@@ -260,6 +268,17 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
     });
   }
 
+  // ── Calorie estimate via CalorieCalculator ──────────────────────────────
+  // Delegates to CalorieCalculator.estimateCaloriesFromSteps() which scales
+  // the per-step coefficient by the user's actual body weight (_userWeightKg),
+  // fetched from the latest WeightLogPage entry at workout start.
+  int _estimateCalories(int steps) {
+    return _calorieCalculator.estimateCaloriesFromSteps(
+      steps,
+      weightKg: _userWeightKg,
+    );
+  }
+
   void _checkGoals() {
     final pedometerController =
     Provider.of<PedometerController>(context, listen: false);
@@ -291,6 +310,15 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
       if (minutesElapsed >= _loadedTimeGoal!) {
         _notificationService.notifyTimeGoalReached(_loadedTimeGoal!);
         _timeGoalNotified = true;
+      }
+    }
+
+    // ← NEW: calorie goal check
+    if (_loadedCalorieGoal != null && !_calorieGoalNotified) {
+      final estimatedCal = _estimateCalories(pedometerController.sessionSteps);
+      if (estimatedCal >= _loadedCalorieGoal!) {
+        // Re-use time goal notification or add a new one in your notification service
+        _calorieGoalNotified = true;
       }
     }
   }
@@ -420,6 +448,7 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
       distanceKm: double.parse(
           locationController.totalDistance.toStringAsFixed(2)),
       steps: pedometerController.sessionSteps,
+      energyExpended: _estimateCalories(pedometerController.sessionSteps),
       routePoints: locationController.routePoints.toList(),
       stepGoal: _loadedStepGoal,
       distanceGoal: _loadedDistanceGoal,
@@ -466,8 +495,8 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
               pedometerController.stopTracking();
               locationController.stopTracking();
 
-              Navigator.pop(context); // close dialog
-              Navigator.pop(context); // close live view
+              Navigator.pop(context);
+              Navigator.pop(context);
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),
             child: const Text('Exit'),
@@ -501,6 +530,10 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
     final statCardColor = isDark ? const Color(0xFF1E1E1E) : Colors.grey[100]!;
     final statIconColor = isDark ? Colors.grey[400] : Colors.grey[700];
 
+    // Responsive breakpoints
+    final screenHeight = MediaQuery.of(context).size.height;
+    final isSmallScreen = screenHeight < 700;
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -521,8 +554,18 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
             final currentSteps = pedometerController.sessionSteps;
             final currentDistance = locationController.totalDistance;
             final currentSpeed = locationController.currentSpeed ?? 0.0;
+            final currentCalories = _estimateCalories(currentSteps); // ← NEW
+
             final stepGoalProgress = _loadedStepGoal != null
                 ? (currentSteps / _loadedStepGoal!).clamp(0.0, 1.0)
+                : 0.0;
+            // ← NEW: distance goal progress
+            final distanceGoalProgress = _loadedDistanceGoal != null && _loadedDistanceGoal! > 0
+                ? (currentDistance / _loadedDistanceGoal!).clamp(0.0, 1.0)
+                : 0.0;
+            // ← NEW: calorie goal progress
+            final calorieGoalProgress = _loadedCalorieGoal != null && _loadedCalorieGoal! > 0
+                ? (currentCalories / _loadedCalorieGoal!).clamp(0.0, 1.0)
                 : 0.0;
 
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -539,7 +582,7 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
                 children: [
                   // ── Map View ───────────────────────────────────────────
                   Expanded(
-                    flex: 3,
+                    flex: isSmallScreen ? 2 : 3,
                     child: ClipRRect(
                       borderRadius: const BorderRadius.only(
                         bottomLeft: Radius.circular(24),
@@ -652,8 +695,6 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
                               ),
                             ],
                           )
-
-                          // ── UPDATED: GPS disabled vs loading state ──────
                               : Container(
                             color: isDark
                                 ? const Color(0xFF1A1A2E)
@@ -703,7 +744,6 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
                               ),
                             ),
                           ),
-                          // ───────────────────────────────────────────────
 
                           // Back button
                           Positioned(
@@ -757,7 +797,6 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
                             ),
                           ),
 
-                          // "Runs in background" badge
                           if (_isTracking)
                             Positioned(
                               bottom: 8,
@@ -784,7 +823,6 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
                               ),
                             ),
 
-                          // OSM attribution
                           Positioned(
                             bottom: 8,
                             right: 8,
@@ -808,40 +846,41 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
 
                   // ── Stats Panel ─────────────────────────────────────────
                   Expanded(
-                    flex: 2,
+                    flex: isSmallScreen ? 3 : 2,
                     child: Container(
                       color: panelBg,
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
                       child: SingleChildScrollView(
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          isSmallScreen ? 6 : 10,
+                          16,
+                          isSmallScreen ? 6 : 10,
+                        ),
                         child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  _startTime != null
-                                      ? _formatDuration(_elapsedSeconds)
-                                      : '00:00',
-                                  style: TextStyle(
-                                    fontSize: 40,
-                                    fontWeight: FontWeight.bold,
-                                    color: textColor,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  _startTime != null
-                                      ? 'Started at ${TimeOfDay.fromDateTime(_startTime!).format(context)}'
-                                      : 'Ready to start',
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      color: subTextColor),
-                                ),
-                              ],
+                            // ── Timer ─────────────────────────────────────
+                            Text(
+                              _startTime != null
+                                  ? _formatDuration(_elapsedSeconds)
+                                  : '00:00',
+                              style: TextStyle(
+                                fontSize: isSmallScreen ? 32 : 40,
+                                fontWeight: FontWeight.bold,
+                                color: textColor,
+                              ),
+                            ),
+                            Text(
+                              _startTime != null
+                                  ? 'Started at ${TimeOfDay.fromDateTime(_startTime!).format(context)}'
+                                  : 'Ready to start',
+                              style: TextStyle(
+                                  fontSize: 12, color: subTextColor),
                             ),
 
-                            // Stats Grid
+                            SizedBox(height: isSmallScreen ? 8 : 12),
+
+                            // ── 4 Stat Tiles (2×2 grid) ───────────────────
+                            // Row 1: Steps | Distance
                             Row(
                               children: [
                                 _buildStatCard(
@@ -852,23 +891,39 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
                                       ? '/$_loadedStepGoal'
                                       : null,
                                   progress: stepGoalProgress,
+                                  progressColor: Colors.green,
                                   cardColor: statCardColor,
                                   iconColor: statIconColor,
                                   textColor: textColor,
                                   subColor: subTextColor,
+                                  isSmall: isSmallScreen,
                                 ),
-                                const SizedBox(width: 10),
+                                const SizedBox(width: 8),
                                 _buildStatCard(
                                   icon: Icons.straighten,
                                   label: 'Distance',
                                   value: currentDistance.toStringAsFixed(2),
                                   unit: 'km',
+                                  // ← NEW: distance goal progress bar
+                                  goal: _loadedDistanceGoal != null
+                                      ? '/${_loadedDistanceGoal!.toStringAsFixed(1)}'
+                                      : null,
+                                  progress: distanceGoalProgress,
+                                  progressColor: Colors.blue,
                                   cardColor: statCardColor,
                                   iconColor: statIconColor,
                                   textColor: textColor,
                                   subColor: subTextColor,
+                                  isSmall: isSmallScreen,
                                 ),
-                                const SizedBox(width: 10),
+                              ],
+                            ),
+
+                            SizedBox(height: isSmallScreen ? 6 : 8),
+
+                            // Row 2: Speed | Calories (NEW)
+                            Row(
+                              children: [
                                 _buildStatCard(
                                   icon: Icons.speed,
                                   label: 'Speed',
@@ -878,11 +933,32 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
                                   iconColor: statIconColor,
                                   textColor: textColor,
                                   subColor: subTextColor,
+                                  isSmall: isSmallScreen,
+                                ),
+                                const SizedBox(width: 8),
+                                // ← NEW: Calories tile
+                                _buildStatCard(
+                                  icon: Icons.local_fire_department,
+                                  label: 'Calories',
+                                  value: currentCalories.toString(),
+                                  unit: 'cal',
+                                  goal: _loadedCalorieGoal != null
+                                      ? '/$_loadedCalorieGoal'
+                                      : null,
+                                  progress: calorieGoalProgress,
+                                  progressColor: Colors.orange,
+                                  cardColor: statCardColor,
+                                  iconColor: statIconColor,
+                                  textColor: textColor,
+                                  subColor: subTextColor,
+                                  isSmall: isSmallScreen,
                                 ),
                               ],
                             ),
 
-                            // Control buttons
+                            SizedBox(height: isSmallScreen ? 10 : 14),
+
+                            // ── Control Buttons ───────────────────────────
                             Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
@@ -891,6 +967,8 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
                                     icon: Icons.stop,
                                     color: Colors.red,
                                     onPressed: _showStopConfirmation,
+                                    size: isSmallScreen ? 50 : 60,
+                                    iconSize: isSmallScreen ? 24 : 30,
                                   ),
                                   const SizedBox(width: 20),
                                 ],
@@ -901,8 +979,8 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
                                       ? Icons.pause
                                       : Icons.play_arrow,
                                   color: const Color(0xFF4CAF50),
-                                  size: 62,
-                                  iconSize: 32,
+                                  size: isSmallScreen ? 54 : 62,
+                                  iconSize: isSmallScreen ? 28 : 32,
                                   onPressed: () {
                                     if (_startTime == null) {
                                       _startWorkout();
@@ -929,6 +1007,7 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
     );
   }
 
+  // ── UPDATED: accepts isSmall + progressColor for flexible layout ───────────
   Widget _buildStatCard({
     required IconData icon,
     required String label,
@@ -936,54 +1015,78 @@ class _LiveExerciseViewState extends State<LiveExerciseView>
     String? unit,
     String? goal,
     double? progress,
+    Color progressColor = const Color(0xFF4CAF50),
     required Color cardColor,
     required Color? iconColor,
     required Color textColor,
     required Color? subColor,
+    bool isSmall = false,
   }) {
+    // Build the unit/goal line: e.g. "km /5.0" or "cal /500"
+    String? subLine;
+    if (goal != null && unit != null) {
+      subLine = '$unit$goal';
+    } else if (goal != null) {
+      subLine = goal;
+    } else if (unit != null) {
+      subLine = unit;
+    }
+
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.all(10),
+        padding: EdgeInsets.all(isSmall ? 8 : 10),
         decoration: BoxDecoration(
           color: cardColor,
           borderRadius: BorderRadius.circular(12),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Icon(icon, size: 20, color: iconColor),
-            const SizedBox(height: 4),
-            Text(
-              value,
-              style: TextStyle(
-                  fontSize: 17,
+            Icon(icon, size: isSmall ? 16 : 20, color: iconColor),
+            SizedBox(height: isSmall ? 2 : 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                value,
+                style: TextStyle(
+                  fontSize: isSmall ? 15 : 17,
                   fontWeight: FontWeight.bold,
-                  color: textColor),
-              maxLines: 1,
-            ),
-            if (goal != null || unit != null)
-              Text(
-                '${goal ?? ''}${unit ?? ''}',
-                style: TextStyle(fontSize: 11, color: subColor),
+                  color: textColor,
+                ),
+                maxLines: 1,
               ),
-            const SizedBox(height: 2),
+            ),
+            if (subLine != null)
+              Text(
+                subLine,
+                style: TextStyle(
+                  fontSize: isSmall ? 9 : 11,
+                  color: subColor,
+                ),
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+              ),
+            SizedBox(height: isSmall ? 1 : 2),
             Text(
               label,
-              style: TextStyle(fontSize: 10, color: subColor),
+              style: TextStyle(
+                fontSize: isSmall ? 9 : 10,
+                color: subColor,
+              ),
             ),
+            // Goal progress bar (steps, distance, calories)
             if (progress != null) ...[
-              const SizedBox(height: 4),
+              SizedBox(height: isSmall ? 3 : 4),
               ClipRRect(
                 borderRadius: BorderRadius.circular(2),
                 child: LinearProgressIndicator(
                   value: progress,
                   backgroundColor: Colors.grey[300],
                   valueColor: AlwaysStoppedAnimation<Color>(
-                    progress >= 1.0
-                        ? Colors.green
-                        : const Color(0xFF4CAF50),
+                    progress >= 1.0 ? Colors.green : progressColor,
                   ),
-                  minHeight: 3,
+                  minHeight: isSmall ? 2 : 3,
                 ),
               ),
             ],
